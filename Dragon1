@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE_DIR="/opt/pineapple"
+LOG_DIR="$BASE_DIR/logs"
+RUN_DIR="$BASE_DIR/runtime"
+DATE_TAG="$(date +%Y%m%d_%H%M%S)"
+
+ALPHA_IFACE="wlan0"
+BETA_IFACE="wlan1"
+DELTA_IFACE="wlan2"
+
+KISMET_LOG="$LOG_DIR/kismet_$DATE_TAG.log"
+BETTERCAP_LOG="$LOG_DIR/bettercap_$DATE_TAG.log"
+ROGUEAP_LOG="$LOG_DIR/rogueap_$DATE_TAG.log"
+
+require_root() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "Run as root."
+    exit 1
+  fi
+}
+
+make_dirs() {
+  mkdir -p "$LOG_DIR" "$RUN_DIR"
+}
+
+check_tools() {
+  local tools=("ip" "iwconfig" "airmon-ng" "kismet" "bettercap")
+  for t in "${tools[@]}"; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+      echo "Missing required tool: $t"
+      exit 1
+    fi
+  done
+}
+
+check_interfaces() {
+  for i in "$ALPHA_IFACE" "$BETA_IFACE" "$DELTA_IFACE"; do
+    if ! ip link show "$i" >/dev/null 2>&1; then
+      echo "Missing interface: $i"
+      exit 1
+    fi
+  done
+}
+
+enable_monitor_mode() {
+  for i in "$ALPHA_IFACE" "$BETA_IFACE" "$DELTA_IFACE"; do
+    echo "[*] Enabling monitor mode on $i"
+    airmon-ng start "$i" || true
+  done
+}
+
+show_interface_summary() {
+  echo
+  echo "Interface summary:"
+  iwconfig 2>/dev/null || true
+  echo
+}
+
+start_kismet() {
+  echo "[*] Starting Kismet on ${BETA_IFACE}mon"
+  nohup kismet -c "${BETA_IFACE}mon" > "$KISMET_LOG" 2>&1 &
+  echo $! > "$RUN_DIR/kismet.pid"
+}
+
+start_bettercap() {
+  echo "[*] Starting Bettercap on ${ALPHA_IFACE}mon"
+  nohup bettercap -iface "${ALPHA_IFACE}mon" > "$BETTERCAP_LOG" 2>&1 &
+  echo $! > "$RUN_DIR/bettercap.pid"
+}
+
+start_rogueap_placeholder() {
+  echo "[*] Rogue AP section not auto-configured."
+  echo "[*] Add only your employer-approved command here." | tee -a "$ROGUEAP_LOG"
+}
+
+status_check() {
+  echo
+  for svc in kismet bettercap; do
+    if [[ -f "$RUN_DIR/$svc.pid" ]]; then
+      pid="$(cat "$RUN_DIR/$svc.pid")"
+      if ps -p "$pid" >/dev/null 2>&1; then
+        echo "[RUNNING] $svc (PID $pid)"
+      else
+        echo "[STOPPED] $svc"
+      fi
+    else
+      echo "[NOT STARTED] $svc"
+    fi
+  done
+  echo
+}
+
+stop_services() {
+  for svc in kismet bettercap; do
+    if [[ -f "$RUN_DIR/$svc.pid" ]]; then
+      pid="$(cat "$RUN_DIR/$svc.pid")"
+      kill "$pid" 2>/dev/null || true
+      rm -f "$RUN_DIR/$svc.pid"
+      echo "[*] Stopped $svc"
+    fi
+  done
+}
+
+usage() {
+  cat <<EOF
+Usage: $0 {setup|start|status|stop}
+
+setup   - verify tools, interfaces, folders
+start   - enable monitor mode and launch approved services
+status  - show running services
+stop    - stop launched services
+EOF
+}
+
+main() {
+  require_root
+  make_dirs
+
+  case "${1:-}" in
+    setup)
+      check_tools
+      check_interfaces
+      show_interface_summary
+      echo "[*] Setup checks complete."
+      ;;
+    start)
+      check_tools
+      check_interfaces
+      enable_monitor_mode
+      show_interface_summary
+      start_kismet
+      start_bettercap
+      start_rogueap_placeholder
+      status_check
+      ;;
+    status)
+      status_check
+      ;;
+    stop)
+      stop_services
+      ;;
+    *)
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
